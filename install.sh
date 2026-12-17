@@ -29,7 +29,7 @@ INSTALL_DIR="/etc/flux_agent"
 COUNTRY=$(curl -fsS --connect-timeout 3 --max-time 5 https://ipinfo.io/country 2>/dev/null || true)
 if [ "$COUNTRY" = "CN" ]; then
     # 拼接 URL
-    DOWNLOAD_URL="https://ghfast.top/${DOWNLOAD_URL}"
+    DOWNLOAD_URL="https://gh-proxy.com/${DOWNLOAD_URL}"
 fi
 
 is_elf_binary() {
@@ -42,19 +42,34 @@ is_elf_binary() {
 
 # Use the same fallback for binaries and checksum files. Never disable TLS verification.
 download_agent_asset() {
-  local source_url="$1" output_path="$2" candidate
-  local -a candidates=("$source_url")
+  local source_url="$1" output_path="$2" candidate part_path source_key result
+  local -a candidates=("$source_url" "https://gh-proxy.com/$source_url" "https://ghproxy.net/$source_url")
   if [[ "$COUNTRY" == "CN" ]]; then
-    candidates=("https://ghfast.top/$source_url" "$source_url")
+    candidates=("https://gh-proxy.com/$source_url" "https://ghproxy.net/$source_url" "$source_url")
   fi
   for candidate in "${candidates[@]}"; do
-    if curl -fL --connect-timeout 5 --max-time 180 --speed-limit 1024 --speed-time 20 "$candidate" -o "$output_path"; then
+    source_key=$(printf '%s' "$candidate" | sha256sum)
+    source_key=${source_key%% *}
+    part_path="${output_path}.${source_key:0:12}.part"
+    echo "📥 尝试下载: $candidate" >&2
+    if curl -fL -C - --connect-timeout 5 --max-time 180 --speed-limit 16384 --speed-time 20 "$candidate" -o "$part_path"; then
+      mv -f "$part_path" "$output_path" || return 1
+      # Remove partial downloads from other sources only after success.
+      rm -f "${output_path}."*.part
       return 0
+    else
+      result=$?
     fi
-    rm -f "$output_path"
-    if [[ "$candidate" != "${candidates[${#candidates[@]}-1]}" ]]; then
-      echo "⚠️ 加速下载失败，正在尝试 GitHub 直连..." >&2
+    # Some mirrors do not support Range; start fresh once in that case.
+    if [[ "$result" == 33 || "$result" == 36 ]]; then
+      rm -f "$part_path"
+      if curl -fL --connect-timeout 5 --max-time 180 --speed-limit 16384 --speed-time 20 "$candidate" -o "$part_path"; then
+        mv -f "$part_path" "$output_path" || return 1
+        rm -f "${output_path}."*.part
+        return 0
+      fi
     fi
+    echo "⚠️ 当前下载源失败，自动尝试下一个；已下载部分保留用于续传。" >&2
   done
   return 1
 }
@@ -66,12 +81,12 @@ fetch_flux_agent_binary() {
   local checksums checksum_path
   checksum_path=$(mktemp) || return 1
   if ! download_agent_asset "https://github.com/pkhosn/flux-panel-downloads/releases/download/${expected_version}/SHA256SUMS" "$checksum_path"; then
-    rm -f "$checksum_path"
+    rm -f "$checksum_path" "${checksum_path}."*.part
     echo "❌ 无法下载 Agent 校验文件；现有服务保持不变。"
     return 1
   fi
   checksums=$(cat "$checksum_path")
-  rm -f "$checksum_path"
+  rm -f "$checksum_path" "${checksum_path}."*.part
   expected_sha256=$(printf '%s\n' "$checksums" | awk -v name="gost-$(get_architecture)" '$2==name {print $1}')
   [[ "$expected_sha256" =~ ^[0-9a-f]{64}$ ]] || return 1
   echo "⬇️ 下载 flux_agent ${expected_version} 中..."
@@ -370,7 +385,7 @@ update_flux_agent() {
     return 1
   fi
 
-  echo "📥 下载地址: $DOWNLOAD_URL"
+  echo "📥 自动选择下载源，失败后切换并支持断点续传"
 
   # 检查并安装 tcpkill
   check_and_install_tcpkill
