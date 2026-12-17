@@ -42,7 +42,7 @@ is_elf_binary() {
 
 # Use the same fallback for binaries and checksum files. Never disable TLS verification.
 download_agent_asset() {
-  local source_url="$1" output_path="$2" candidate part_path source_key result
+  local source_url="$1" output_path="$2" candidate part_path source_key result attempt previous_size current_size
   local -a candidates=("$source_url" "https://gh-proxy.com/$source_url" "https://ghproxy.net/$source_url")
   if [[ "$COUNTRY" == "CN" ]]; then
     candidates=("https://gh-proxy.com/$source_url" "https://ghproxy.net/$source_url" "$source_url")
@@ -52,18 +52,29 @@ download_agent_asset() {
     source_key=${source_key%% *}
     part_path="${output_path}.${source_key:0:12}.part"
     echo "📥 尝试下载: $candidate" >&2
-    if curl -fL -C - --connect-timeout 5 --max-time 180 --speed-limit 16384 --speed-time 20 "$candidate" -o "$part_path"; then
-      mv -f "$part_path" "$output_path" || return 1
-      # Remove partial downloads from other sources only after success.
-      rm -f "${output_path}."*.part
-      return 0
-    else
-      result=$?
-    fi
+    for attempt in 1 2; do
+      previous_size=0
+      [[ ! -f "$part_path" ]] || previous_size=$(wc -c < "$part_path")
+      if curl -fL -C - --connect-timeout 5 --max-time 900 --speed-limit 16384 --speed-time 20 "$candidate" -o "$part_path"; then
+        mv -f "$part_path" "$output_path" || return 1
+        # Remove partial downloads from other sources only after success.
+        rm -f "${output_path}."*.part
+        return 0
+      else
+        result=$?
+      fi
+      current_size=0
+      [[ ! -f "$part_path" ]] || current_size=$(wc -c < "$part_path")
+      if [[ "$attempt" == 1 && "$current_size" -gt "$previous_size" ]] && [[ "$result" == 28 || "$result" == 18 || "$result" == 56 ]]; then
+        echo "⚠️ 下载中断，优先从当前源断点续传..." >&2
+      else
+        break
+      fi
+    done
     # Some mirrors do not support Range; start fresh once in that case.
     if [[ "$result" == 33 || "$result" == 36 ]]; then
       rm -f "$part_path"
-      if curl -fL --connect-timeout 5 --max-time 180 --speed-limit 16384 --speed-time 20 "$candidate" -o "$part_path"; then
+      if curl -fL --connect-timeout 5 --max-time 900 --speed-limit 16384 --speed-time 20 "$candidate" -o "$part_path"; then
         mv -f "$part_path" "$output_path" || return 1
         rm -f "${output_path}."*.part
         return 0
