@@ -24,13 +24,8 @@ build_download_url() {
 }
 
 # 下载地址
-DOWNLOAD_URL=$(build_download_url)
 INSTALL_DIR="/etc/flux_agent"
 COUNTRY=$(curl -fsS --connect-timeout 3 --max-time 5 https://ipinfo.io/country 2>/dev/null || true)
-if [ "$COUNTRY" = "CN" ]; then
-    # 拼接 URL
-    DOWNLOAD_URL="https://gh-proxy.com/${DOWNLOAD_URL}"
-fi
 
 is_elf_binary() {
   local target_file="$1"
@@ -42,39 +37,29 @@ is_elf_binary() {
 
 # Use the same fallback for binaries and checksum files. Never disable TLS verification.
 download_agent_asset() {
-  local source_url="$1" output_path="$2" candidate part_path source_key result attempt previous_size current_size
-  local -a candidates=("$source_url" "https://gh-proxy.com/$source_url" "https://ghproxy.net/$source_url")
+  local source_url="$1" output_path="$2" candidate part_path source_key result
+  local -a candidates=("$source_url" "https://gh-proxy.com/$source_url")
   if [[ "$COUNTRY" == "CN" ]]; then
-    candidates=("https://gh-proxy.com/$source_url" "https://ghproxy.net/$source_url" "$source_url")
+    candidates=("https://gh-proxy.com/$source_url" "$source_url")
   fi
   for candidate in "${candidates[@]}"; do
     source_key=$(printf '%s' "$candidate" | sha256sum)
     source_key=${source_key%% *}
     part_path="${output_path}.${source_key:0:12}.part"
     echo "📥 尝试下载: $candidate" >&2
-    for attempt in 1 2; do
-      previous_size=0
-      [[ ! -f "$part_path" ]] || previous_size=$(wc -c < "$part_path")
-      if curl -fL -C - --connect-timeout 5 --max-time 900 --speed-limit 16384 --speed-time 20 "$candidate" -o "$part_path"; then
-        mv -f "$part_path" "$output_path" || return 1
-        # Remove partial downloads from other sources only after success.
-        rm -f "${output_path}."*.part
-        return 0
-      else
-        result=$?
-      fi
-      current_size=0
-      [[ ! -f "$part_path" ]] || current_size=$(wc -c < "$part_path")
-      if [[ "$attempt" == 1 && "$current_size" -gt "$previous_size" ]] && [[ "$result" == 28 || "$result" == 18 || "$result" == 56 ]]; then
-        echo "⚠️ 下载中断，优先从当前源断点续传..." >&2
-      else
-        break
-      fi
-    done
+    # Do not reject a slow but progressing connection. Only abandon a source
+    # after 90 seconds with effectively no payload; no total transfer deadline.
+    if curl -fL -C - --connect-timeout 10 --speed-limit 1 --speed-time 90 "$candidate" -o "$part_path"; then
+      mv -f "$part_path" "$output_path" || return 1
+      rm -f "${output_path}."*.part
+      return 0
+    else
+      result=$?
+    fi
     # Some mirrors do not support Range; start fresh once in that case.
     if [[ "$result" == 33 || "$result" == 36 ]]; then
       rm -f "$part_path"
-      if curl -fL --connect-timeout 5 --max-time 900 --speed-limit 16384 --speed-time 20 "$candidate" -o "$part_path"; then
+      if curl -fL --connect-timeout 10 --speed-limit 1 --speed-time 90 "$candidate" -o "$part_path"; then
         mv -f "$part_path" "$output_path" || return 1
         rm -f "${output_path}."*.part
         return 0
@@ -271,7 +256,6 @@ register_probe() {
   PROBE_NAME="${PROBE_NAME:-$(hostname)}"
   # Download and verify before consuming the one-use credential.
   PROBE_MODE=true
-  DOWNLOAD_URL="https://github.com/pkhosn/flux-panel-downloads/releases/download/2.0.24-beta/gost-$(get_architecture)"
   mkdir -p "$INSTALL_DIR" || return 1
   fetch_flux_agent_binary "$INSTALL_DIR/flux_agent.new" || return 1
   local request response decoded
@@ -288,7 +272,6 @@ register_probe() {
   SERVER_ADDR="${PROBE_PANEL_URL%/}"
   PROBE_MODE=true
   # 探针必须使用支持监控模式的版本，不能回退旧版监听程序。
-  DOWNLOAD_URL="https://github.com/pkhosn/flux-panel-downloads/releases/download/2.0.24-beta/gost-$(get_architecture)"
 }
 
 # 安装功能
