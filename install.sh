@@ -40,16 +40,42 @@ is_elf_binary() {
   [[ "$magic" == "7f454c46" ]]
 }
 
+# Use the same fallback for binaries and checksum files. Never disable TLS verification.
+download_agent_asset() {
+  local source_url="$1" output_path="$2" candidate
+  local -a candidates=("$source_url")
+  if [[ "$COUNTRY" == "CN" ]]; then
+    candidates=("https://ghfast.top/$source_url" "$source_url")
+  fi
+  for candidate in "${candidates[@]}"; do
+    if curl -fL --connect-timeout 5 --max-time 180 --speed-limit 1024 --speed-time 20 "$candidate" -o "$output_path"; then
+      return 0
+    fi
+    rm -f "$output_path"
+    if [[ "$candidate" != "${candidates[${#candidates[@]}-1]}" ]]; then
+      echo "⚠️ 加速下载失败，正在尝试 GitHub 直连..." >&2
+    fi
+  done
+  return 1
+}
+
 fetch_flux_agent_binary() {
   local output_path="$1"
   local expected_sha256
   local expected_version=2.0.24-beta
-  local checksums
-  checksums=$(curl -fsSL --connect-timeout 5 --max-time 30 "https://github.com/pkhosn/flux-panel-downloads/releases/download/${expected_version}/SHA256SUMS") || return 1
+  local checksums checksum_path
+  checksum_path=$(mktemp) || return 1
+  if ! download_agent_asset "https://github.com/pkhosn/flux-panel-downloads/releases/download/${expected_version}/SHA256SUMS" "$checksum_path"; then
+    rm -f "$checksum_path"
+    echo "❌ 无法下载 Agent 校验文件；现有服务保持不变。"
+    return 1
+  fi
+  checksums=$(cat "$checksum_path")
+  rm -f "$checksum_path"
   expected_sha256=$(printf '%s\n' "$checksums" | awk -v name="gost-$(get_architecture)" '$2==name {print $1}')
   [[ "$expected_sha256" =~ ^[0-9a-f]{64}$ ]] || return 1
   echo "⬇️ 下载 flux_agent ${expected_version} 中..."
-  if ! curl -fL "$DOWNLOAD_URL" -o "$output_path"; then
+  if ! download_agent_asset "$(build_download_url)" "$output_path"; then
     echo "❌ Agent 下载失败，请稍后重试；现有程序与配置保持不变。"
     rm -f "$output_path"
     return 1
