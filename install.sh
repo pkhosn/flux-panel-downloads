@@ -20,7 +20,7 @@ get_architecture() {
 # 构建下载地址
 build_download_url() {
     local ARCH=$(get_architecture)
-    echo "https://github.com/pkhosn/flux-panel-downloads/releases/download/2.0.23-beta/gost-${ARCH}"
+    echo "https://github.com/pkhosn/flux-panel-downloads/releases/download/2.0.24-beta/gost-${ARCH}"
 }
 
 # 下载地址
@@ -43,7 +43,7 @@ is_elf_binary() {
 fetch_flux_agent_binary() {
   local output_path="$1"
   local expected_sha256
-  local expected_version=2.0.23-beta
+  local expected_version=2.0.24-beta
   local checksums
   checksums=$(curl -fsSL --connect-timeout 5 --max-time 30 "https://github.com/pkhosn/flux-panel-downloads/releases/download/${expected_version}/SHA256SUMS") || return 1
   expected_sha256=$(printf '%s\n' "$checksums" | awk -v name="gost-$(get_architecture)" '$2==name {print $1}')
@@ -219,7 +219,7 @@ register_probe() {
   PROBE_NAME="${PROBE_NAME:-$(hostname)}"
   # Download and verify before consuming the one-use credential.
   PROBE_MODE=true
-  DOWNLOAD_URL="https://github.com/pkhosn/flux-panel-downloads/releases/download/2.0.23-beta/gost-$(get_architecture)"
+  DOWNLOAD_URL="https://github.com/pkhosn/flux-panel-downloads/releases/download/2.0.24-beta/gost-$(get_architecture)"
   mkdir -p "$INSTALL_DIR" || return 1
   fetch_flux_agent_binary "$INSTALL_DIR/flux_agent.new" || return 1
   local request response decoded
@@ -236,7 +236,7 @@ register_probe() {
   SERVER_ADDR="${PROBE_PANEL_URL%/}"
   PROBE_MODE=true
   # 探针必须使用支持监控模式的版本，不能回退旧版监听程序。
-  DOWNLOAD_URL="https://github.com/pkhosn/flux-panel-downloads/releases/download/2.0.23-beta/gost-$(get_architecture)"
+  DOWNLOAD_URL="https://github.com/pkhosn/flux-panel-downloads/releases/download/2.0.24-beta/gost-$(get_architecture)"
 }
 
 # 安装功能
@@ -258,7 +258,7 @@ install_flux_agent() {
     echo "❌ 安装失败：无法获取有效的 flux_agent 二进制。"
     exit 1
   fi
-  if [[ "${PROBE_MODE:-false}" == true ]] && ! "$INSTALL_DIR/flux_agent.new" -V 2>/dev/null | grep -Fq '2.0.23-beta'; then
+  if [[ "${PROBE_MODE:-false}" == true ]] && ! "$INSTALL_DIR/flux_agent.new" -V 2>/dev/null | grep -Fq '2.0.24-beta'; then
     rm -f "$INSTALL_DIR/flux_agent.new"
     echo "❌ 下载的 Agent 不支持探针模式，安装终止。"
     exit 1
@@ -385,12 +385,22 @@ uninstall_flux_agent() {
     return 0
   fi
 
-  # 停止并禁用服务
+  # Stop command delivery before clearing the kernel policy. Keep the service
+  # definition until cleanup succeeds, so a failed uninstall remains recoverable.
+  local was_active=0
+  systemctl is-active --quiet flux_agent && was_active=1
   if systemctl list-units --full -all | grep -Fq "flux_agent.service"; then
-    echo "🛑 停止并禁用服务..."
-    systemctl stop flux_agent 2>/dev/null
-    systemctl disable flux_agent 2>/dev/null
+    echo "🛑 停止服务..."
+    systemctl stop flux_agent 2>/dev/null || return 1
   fi
+  if [[ -f "$INSTALL_DIR/node-bandwidth.json" ]]; then
+    if ! (cd "$INSTALL_DIR" && ./flux_agent -clear-node-bandwidth); then
+      [[ "$was_active" == 1 ]] && systemctl start flux_agent
+      echo "❌ 无法清理节点总限速，请先在面板取消限速后重试卸载"
+      return 1
+    fi
+  fi
+  systemctl disable flux_agent 2>/dev/null
 
   # 删除服务文件
   if [[ -f "/etc/systemd/system/flux_agent.service" ]]; then
