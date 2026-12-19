@@ -20,7 +20,7 @@ get_architecture() {
 # 构建下载地址
 build_download_url() {
     local ARCH=$(get_architecture)
-    echo "https://github.com/pkhosn/flux-panel-downloads/releases/download/2.0.24-beta/gost-${ARCH}"
+    echo "https://github.com/pkhosn/flux-panel-downloads/releases/download/2.0.25-beta/gost-${ARCH}"
 }
 
 # 下载地址
@@ -73,7 +73,7 @@ download_agent_asset() {
 fetch_flux_agent_binary() {
   local output_path="$1"
   local expected_sha256
-  local expected_version=2.0.24-beta
+  local expected_version=2.0.25-beta
   local checksums checksum_path
   checksum_path=$(mktemp) || return 1
   if ! download_agent_asset "https://github.com/pkhosn/flux-panel-downloads/releases/download/${expected_version}/SHA256SUMS" "$checksum_path"; then
@@ -293,7 +293,7 @@ install_flux_agent() {
     echo "❌ 安装失败：无法获取有效的 flux_agent 二进制。"
     exit 1
   fi
-  if [[ "${PROBE_MODE:-false}" == true ]] && ! "$INSTALL_DIR/flux_agent.new" -V 2>/dev/null | grep -Fq '2.0.24-beta'; then
+  if [[ "${PROBE_MODE:-false}" == true ]] && ! "$INSTALL_DIR/flux_agent.new" -V 2>/dev/null | grep -Fq '2.0.25-beta'; then
     rm -f "$INSTALL_DIR/flux_agent.new"
     echo "❌ 下载的 Agent 不支持探针模式，安装终止。"
     exit 1
